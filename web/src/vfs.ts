@@ -1,6 +1,10 @@
 // A tiny in-memory filesystem. Paths are POSIX style and always normalized.
 
-export type FsError = 'ENOENT' | 'EISDIR' | 'ENOTDIR' | 'EEXIST' | 'ENOTEMPTY' | 'EINVAL'
+export type FsError = 'ENOENT' | 'EISDIR' | 'ENOTDIR' | 'EEXIST' | 'ENOTEMPTY' | 'EINVAL' | 'ENOSPC'
+
+/** Limits so a runaway command (cat f f f ... > f) cannot exhaust the visitor's memory. */
+export const MAX_FILE_CHARS = 1_000_000
+export const MAX_TOTAL_CHARS = 8_000_000
 
 export interface FileNode {
   type: 'file'
@@ -21,6 +25,7 @@ export const fsErrorText: Record<FsError, string> = {
   EEXIST: 'O arquivo já existe',
   ENOTEMPTY: 'O diretório não está vazio',
   EINVAL: 'Argumento inválido',
+  ENOSPC: 'Sem espaço restante no dispositivo',
 }
 
 export class VFS {
@@ -84,6 +89,9 @@ export class VFS {
     if (dir.type !== 'dir') return 'ENOTDIR'
     const existing = dir.children.get(name)
     if (existing?.type === 'dir') return 'EISDIR'
+    const nextLen = (append && existing ? existing.content.length : 0) + content.length
+    if (nextLen > MAX_FILE_CHARS) return 'ENOSPC'
+    if (this.totalChars() - (existing?.content.length ?? 0) + nextLen > MAX_TOTAL_CHARS) return 'ENOSPC'
     const mtime = this.now()
     if (existing) {
       existing.content = append ? existing.content + content : content
@@ -134,8 +142,14 @@ export class VFS {
     if (existing && (existing.type === 'dir') !== (node.type === 'dir')) {
       return existing.type === 'dir' ? 'EISDIR' : 'ENOTDIR'
     }
+    if (this.totalChars() + sizeOf(node) > MAX_TOTAL_CHARS) return 'ENOSPC'
     dir.children.set(name, clone(node, this.now()))
     return null
+  }
+
+  /** Total characters stored in all files (the filesystem is small, so walking it is cheap). */
+  totalChars(): number {
+    return sizeOf(this.root)
   }
 
   move(src: string, dest: string): FsError | null {
@@ -144,6 +158,13 @@ export class VFS {
     if (err) return err
     return this.remove(src, true)
   }
+}
+
+function sizeOf(n: Node): number {
+  if (n.type === 'file') return n.content.length
+  let sum = 0
+  for (const c of n.children.values()) sum += sizeOf(c)
+  return sum
 }
 
 function clone(n: Node, mtime: Date): Node {

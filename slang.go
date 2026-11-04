@@ -30,16 +30,20 @@ func LoadSlang() ([]Entry, error) {
 
 // NewLiner returns a function that builds a random, colored slang line
 // terminated by CRLF (the terminal is in raw mode, so a bare \n won't do).
-func NewLiner(entries []Entry, showMeaning bool) func() []byte {
+func NewLiner(entries []Entry, showMeaning, color bool) func() []byte {
 	return func() []byte {
 		e := entries[rand.Intn(len(entries))]
 		phrase := e.Term + ", viu!"
 		if len(e.Phrases) > 0 {
 			phrase = e.Phrases[rand.Intn(len(e.Phrases))]
 		}
-		s := fmt.Sprintf("\x1b[1;33m🌴 %s\x1b[0m\r\n", phrase)
+		on, dim, off := "\x1b[1;33m", "\x1b[2m", "\x1b[0m"
+		if !color { // https://no-color.org
+			on, dim, off = "", "", ""
+		}
+		s := fmt.Sprintf("%s🌴 %s%s\r\n", on, phrase, off)
 		if showMeaning {
-			s += fmt.Sprintf("\x1b[2m   ↳ %s: %s\x1b[0m\r\n", e.Term, e.Meaning)
+			s += fmt.Sprintf("%s   ↳ %s: %s%s\r\n", dim, e.Term, e.Meaning, off)
 		}
 		return []byte(s)
 	}

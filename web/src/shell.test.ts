@@ -329,3 +329,96 @@ describe('history and completion', () => {
     expect(sh.complete('cat el', 6).candidates).toEqual(['elevador-lacerda.txt'])
   })
 })
+
+describe('hardening and bug fixes', () => {
+  it("rm refuses '.' and '..' instead of deleting the current directory", () => {
+    run('cd Pelourinho')
+    for (const l of ['rm -r .', 'rm -rf ..', 'rm -r ./', 'rm -r ../.', 'rm .']) {
+      expect(run(l), l).toContain("não é possível remover '.' ou '..'")
+    }
+    expect(run('ls')).toContain('acaraje.txt')
+    expect(run('pwd')).toBe('/home/visitante/Pelourinho\n')
+  })
+
+  it('touch on a directory is a no-op, not an error', () => {
+    expect(run('touch Pelourinho')).toBe('')
+    expect(status()).toBe(0)
+    expect(run('ls Pelourinho')).toContain('acaraje.txt')
+  })
+
+  it('history -c empties the history, which is also what the page saves', () => {
+    run('echo a'); run('echo b')
+    expect(sh.history.length).toBeGreaterThan(1)
+    expect(sh.execute('history -c').output).toBe('')
+    expect(sh.history).toEqual([])
+    expect(run('history')).toBe('    1  history\n') // like bash, the history command lists itself
+  })
+
+  it('command substitution gets a clear message, but stays literal in single quotes', () => {
+    for (const l of ['echo $(ls)', 'echo "$(ls -la)"', 'echo `ls`', 'echo "a`b`"', 'echo $((1+2))']) {
+      expect(run(l), l).toMatch(/substituição de comandos/)
+      expect(status(), l).toBe(2)
+    }
+    expect(run("echo '$(ls)' \\$(x) \\`y\\` '`z`'")).toBe('$(ls) $(x) `y` `z`\n')
+  })
+
+  it('a file cannot grow beyond the size limit, and the failure is reported', () => {
+    sh.vfs.writeFile('/home/visitante/big', 'x'.repeat(600_000))
+    const out = run('cat big big > big2')
+    expect(out).toContain('Sem espaço')
+    expect(sh.vfs.get('/home/visitante/big2')).toBeUndefined()
+    expect(status()).toBe(1)
+    // appending past the limit fails too
+    expect(run('cat big >> big')).toContain('Sem espaço')
+    expect(sh.vfs.readFile('/home/visitante/big')).toEqual({ ok: true, content: 'x'.repeat(600_000) })
+  })
+
+  it('the whole filesystem has a total size limit', () => {
+    const chunk = 'y'.repeat(900_000)
+    let failed = 0
+    for (let i = 0; i < 12; i++) if (sh.vfs.writeFile(`/tmp/f${i}`, chunk) === 'ENOSPC') failed++
+    expect(failed).toBeGreaterThan(0)
+    expect(sh.vfs.totalChars()).toBeLessThanOrEqual(8_000_000)
+    expect(run('cp -r /tmp /tmp/copy')).toMatch(/Sem espaço|não foi possível copiar/)
+  })
+
+  it('output from one command is cut at the limit instead of freezing the tab', () => {
+    sh.vfs.writeFile('/home/visitante/b', 'z'.repeat(900_000))
+    const files = Array(8).fill('b').join(' ')
+    const out = strip(sh.execute(`cat ${files}`).output)
+    expect(out.length).toBeLessThan(1_100_000)
+    expect(out).toContain('saída cortada')
+  })
+})
+
+describe('completion with special characters in names', () => {
+  beforeEach(() => {
+    sh.vfs.writeFile('/home/visitante/meu arquivo.txt', 'oi\n')
+    sh.vfs.writeFile("/home/visitante/it's.txt", '')
+    sh.vfs.writeFile('/home/visitante/a$b', '')
+    sh.vfs.mkdir('/home/visitante/pasta com espaço')
+    sh.vfs.writeFile('/home/visitante/pasta com espaço/x.txt', 'dentro\n')
+  })
+
+  it('escapes spaces and shell characters, and the completed word runs correctly', () => {
+    const c = sh.complete('cat meu', 7).candidates
+    expect(c).toEqual(['meu\\ arquivo.txt'])
+    expect(run(`cat ${c[0]}`)).toBe('oi\n')
+    expect(sh.complete("cat it", 6).candidates).toEqual(["it\\'s.txt"])
+    expect(sh.complete('cat a$', 6).candidates).toEqual(['a\\$b'])
+  })
+
+  it('keeps matching after the user already typed an escape, and works through directories', () => {
+    const at = (line: string) => sh.complete(line, line.length)
+    expect(at('cat meu\\ ar')).toEqual({ start: 4, candidates: ['meu\\ arquivo.txt'] })
+    expect(at('ls pasta').candidates).toEqual(['pasta\\ com\\ espaço/'])
+    expect(at('cat pasta\\ com\\ espaço/x').candidates).toEqual(['pasta\\ com\\ espaço/x.txt'])
+    expect(at('cat a\\\\ x').start).toBe(8) // an escaped backslash does not escape the space after it
+    expect(run('cat pasta\\ com\\ espaço/x.txt')).toBe('dentro\n')
+  })
+
+  it('does not escape ordinary accented letters', () => {
+    sh.vfs.writeFile('/home/visitante/ação.txt', '')
+    expect(sh.complete('cat aç', 6).candidates).toEqual(['ação.txt'])
+  })
+})

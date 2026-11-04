@@ -219,3 +219,56 @@ describe('wrapped input, checked against the real xterm.js (not my emulator)', (
     expect(full(rows.slice(-5, -2))).toBe(PROMPT + cmd) // typed command, 3 rows, no gap before the output
   })
 })
+
+describe('wide characters and control characters, checked against the real xterm.js', () => {
+  const lastRow = () => screen().at(-1) ?? ''
+  const reset = async () => {
+    await type('\x05\x15')
+  }
+
+  it('CJK counts two cells each', async () => {
+    app.term.resize(30, 24)
+    await reset()
+    await type('漢字')
+    expect(lastRow()).toBe(PROMPT + '漢字')
+    expect(cursor()).toEqual({ row: cursor().row, col: PROMPT.length + 4 })
+  })
+
+  it('emoji count two cells and combining accents none', async () => {
+    await reset()
+    await type('🌴')
+    expect(cursor().col).toBe(PROMPT.length + 2)
+    await reset()
+    await type('e\u0301')
+    expect(cursor().col).toBe(PROMPT.length + 1)
+  })
+
+  it('a wide character that does not fit moves to the next row, and backspace comes back', async () => {
+    await reset()
+    await type('x'.repeat(30 - PROMPT.length - 1)) // leaves exactly one free cell
+    const row0 = cursor().row
+    expect(cursor().col).toBe(29)
+    await type('漢')
+    expect(cursor()).toEqual({ row: row0 + 1, col: 2 })
+    await type('\x7f')
+    expect(cursor()).toEqual({ row: row0, col: 29 })
+  })
+
+  it('editing in the middle of wide text keeps text and cursor in step', async () => {
+    await reset()
+    await type('漢字')
+    await type('\x1b[D')
+    expect(cursor().col).toBe(PROMPT.length + 2)
+    await type('a')
+    expect(lastRow()).toBe(PROMPT + '漢a字')
+    expect(cursor().col).toBe(PROMPT.length + 3)
+  })
+
+  it('8-bit C1 control characters pasted into the line are dropped, not echoed to the terminal', async () => {
+    await reset()
+    await type('a\u009b31mb\u0085c')
+    expect(lastRow()).toBe(PROMPT + 'a31mbc')
+    expect(screen().join('')).not.toMatch(/[\u0080-\u009f]/)
+    expect(cursor().col).toBe(PROMPT.length + 6)
+  })
+})

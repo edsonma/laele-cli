@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"os"
@@ -8,6 +10,7 @@ import (
 	"os/signal"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/creack/pty"
 )
@@ -174,16 +177,31 @@ func passthrough(o options) error {
 
 // rcScript installs the hooks that make bash announce when a command starts
 // (PS0) and when it is back at the prompt (PROMPT_COMMAND).
-func rcScript(posix bool) string {
+func rcScript(posix bool, nonce string) string {
+	start, end := markerNames(nonce)
 	var b strings.Builder
 	if !posix {
 		b.WriteString("[ -f \"$HOME/.bashrc\" ] && . \"$HOME/.bashrc\"\n")
 	}
-	b.WriteString(`__laele_pc() { local s=$?; printf '\033]7777;laele-end\007'; return $s; }
-PROMPT_COMMAND="__laele_pc${PROMPT_COMMAND:+;$PROMPT_COMMAND}"
-PS0='\e]7777;laele-start\a'"${PS0}"
+	// PS0 needs bash 4.4+; say so instead of silently never showing any slang.
+	b.WriteString(`if [ "${BASH_VERSINFO[0]:-0}" -lt 4 ] || { [ "${BASH_VERSINFO[0]}" -eq 4 ] && [ "${BASH_VERSINFO[1]}" -lt 4 ]; }; then
+  echo "laele: este bash ($BASH_VERSION) é antigo; precisa do 4.4 ou mais novo (veja LAELE_BASH no README)" >&2
+fi
 `)
+	fmt.Fprintf(&b, `__laele_pc() { local s=$?; printf '\033]7777;%s\007'; return $s; }
+PROMPT_COMMAND="__laele_pc${PROMPT_COMMAND:+;$PROMPT_COMMAND}"
+PS0='\e]7777;%s\a'"${PS0}"
+`, end, start)
 	return b.String()
+}
+
+// newNonce returns a random token that is not guessable by programs run in the shell.
+func newNonce() (string, error) {
+	var buf [8]byte
+	if _, err := rand.Read(buf[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(buf[:]), nil
 }
 
 func runInteractive(o options) (int, error) {
@@ -201,7 +219,11 @@ func runInteractive(o options) (int, error) {
 		return 1, err
 	}
 	defer os.Remove(rc.Name())
-	if _, err := rc.WriteString(rcScript(o.posix)); err != nil {
+	nonce, err := newNonce()
+	if err != nil {
+		return 1, err
+	}
+	if _, err := rc.WriteString(rcScript(o.posix, nonce)); err != nil {
 		return 1, err
 	}
 	rc.Close()
@@ -238,7 +260,24 @@ func runInteractive(o options) (int, error) {
 
 	go func() { _, _ = io.Copy(ptmx, os.Stdin) }()
 
-	filter := NewFilter(o.mode, NewLiner(entries, o.meaning))
+	// If laele is asked to stop, pass that on to bash so we shut down normally and the
+	// deferred terminal restore and temp-file cleanup still run.
+	term := make(chan os.Signal, 1)
+	signal.Notify(term, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGINT)
+	go func() {
+		for range term {
+			// Interactive bash ignores SIGTERM and SIGINT but exits on SIGHUP, which is what a
+			// closing terminal sends. If it somehow stays alive, stop it after a short grace period.
+			_ = cmd.Process.Signal(syscall.SIGHUP)
+			go func() {
+				time.Sleep(3 * time.Second)
+				_ = cmd.Process.Kill()
+			}()
+		}
+	}()
+
+	_, noColor := os.LookupEnv("NO_COLOR")
+	filter := NewFilterWithNonce(o.mode, NewLiner(entries, o.meaning, !noColor), nonce)
 	buf := make([]byte, 32*1024)
 	for {
 		n, err := ptmx.Read(buf)

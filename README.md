@@ -59,6 +59,14 @@ Where the slang goes, for `echo a; echo b; echo c`:
 - **Scripts and pipes**: `laele -c '...'`, `laele script.sh`, or piped stdin skip the
   wrapper and `exec` plain bash, so nothing in your automation gets slang.
 - **Exit codes**: `$?` is preserved, and laele exits with bash's exit status.
+- **Spoofing**: the hook markers carry a random per-session token, so a program that prints
+  something that looks like a marker cannot make laele inject slang.
+- **Colors**: set `NO_COLOR=1` to get the slang without colors.
+- **Shutdown**: if laele gets SIGTERM, SIGHUP or SIGINT it hangs up bash (which is what a closing
+  terminal does), so your terminal is restored and the temp file removed.
+
+Known limitation: a program that reads from the terminal (`cat` with no arguments, a REPL, `ssh`)
+counts as "a command that is running", so it gets one slang line at its first output.
 
 ## How it works
 
@@ -100,6 +108,12 @@ The build is plain static files with relative URLs, so it works on GitHub Pages 
 under `/laele-cli/`), Netlify, Vercel or any static host. The Vite project must be built from a
 full checkout because it imports `../slang.json`.
 
+**Limits and safety in the fake shell.** Files are capped at 1 MB and the whole filesystem at 8 MB,
+one command prints at most 1 MB, and `$(...)` / backticks are refused with a message instead of
+being run. Pasted control characters never reach the terminal. The history is kept in the
+browser's `localStorage`; `history -c` empties it, and a command that starts with a space is not
+saved.
+
 To publish on GitHub Pages: in the repo settings set **Pages -> Source** to *GitHub Actions*,
 then add the ready-made workflow and run it from the Actions tab:
 
@@ -110,7 +124,7 @@ git commit -m "Add Pages deploy workflow"; and git push
 ```
 
 (It is kept under `web/deploy/` because pushing files into `.github/workflows` needs a token
-with the `workflow` scope.)
+with the `workflow` scope. `web/deploy/ci.yml` is a test workflow that you can move the same way.)
 
 ## Deploy on Railway
 
@@ -135,6 +149,10 @@ railway init
 railway up
 railway domain
 ```
+
+The container runs Caddy as a non-root user and sends strict security headers (a Content-Security-Policy
+with no inline scripts, `X-Frame-Options`, `Permissions-Policy`, HSTS and more; see `web/deploy/Caddyfile`).
+Those headers come from the server, so GitHub Pages does not add them.
 
 To try the same container locally: `make docker-run`, then open http://localhost:8080.
 

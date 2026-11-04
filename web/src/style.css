@@ -179,6 +179,14 @@ body {
   background-color: transparent !important;
 }
 
+.nojs {
+  margin: 0;
+  padding: 0.75rem 1rem;
+  border: 2px solid var(--anil);
+  border-radius: 6px;
+  font-weight: 700;
+}
+
 /* ---- suggestions ---- */
 
 .try h2 {

@@ -1,5 +1,6 @@
 import { columns } from './commands'
 import type { Shell } from './shell'
+import { layout, visible } from './width'
 
 /** The small surface of xterm.js the editor needs; lets tests use a fake. */
 export interface TerminalLike {
@@ -62,7 +63,8 @@ export class LineEditor {
 
   /** Re-draw after the terminal width changed. */
   resize(): void {
-    this.cursorRow = Math.floor((this.prompt.length + this.cur) / Math.max(1, this.term.cols))
+    const cols = Math.max(1, this.term.cols)
+    this.cursorRow = visible(layout(this.prompt.length, this.buf.slice(0, this.cur), cols), cols).row
     this.render()
   }
 
@@ -115,7 +117,7 @@ export class LineEditor {
       case '\t':
         return this.tab()
       default:
-        if (c >= ' ' && c !== '\x7f') this.insert(c)
+        if (isPrintable(c)) this.insert(c)
     }
   }
 
@@ -296,37 +298,43 @@ export class LineEditor {
   /** Put the terminal cursor after the last input character, ready for output below. */
   private moveCursorToEnd(newline = false): void {
     const cols = Math.max(1, this.term.cols)
-    const endPos = this.prompt.length + this.buf.length
-    const endRow = Math.floor(endPos / cols)
-    const endCol = endPos % cols
-    const wrapped = endPos > 0 && endCol === 0 // render() already forced the wrap
+    const raw = layout(this.prompt.length, this.buf, cols)
+    const wrapped = raw.col >= cols // render() already forced the wrap
+    const end = visible(raw, cols)
     let out = ''
-    if (endRow > this.cursorRow) out += `\x1b[${endRow - this.cursorRow}B`
+    if (end.row > this.cursorRow) out += `\x1b[${end.row - this.cursorRow}B`
     if (newline) out += wrapped ? '\r' : '\r\n'
-    else out += '\r' + (endCol > 0 ? `\x1b[${endCol}C` : '')
+    else out += '\r' + (end.col > 0 ? `\x1b[${end.col}C` : '')
     this.term.write(out)
-    this.cursorRow = endRow
+    this.cursorRow = end.row
   }
 
   private render(): void {
     const cols = Math.max(1, this.term.cols)
-    const pl = this.prompt.length
-    const endPos = pl + this.buf.length
-    const endRow = Math.floor(endPos / cols)
-    const curPos = pl + this.cur
-    const curRow = Math.floor(curPos / cols)
-    const curCol = curPos % cols
+    const rawEnd = layout(this.prompt.length, this.buf, cols)
+    const end = visible(rawEnd, cols)
+    const cur = visible(layout(this.prompt.length, this.buf.slice(0, this.cur), cols), cols)
 
     let out = ''
     if (this.cursorRow > 0) out += `\x1b[${this.cursorRow}A`
     out += '\r\x1b[J' + this.prompt.text + this.buf
-    if (endPos > 0 && endPos % cols === 0) out += ' \r' // force the pending wrap so rows line up
-    if (endRow > curRow) out += `\x1b[${endRow - curRow}A`
+    if (rawEnd.col >= cols) out += ' \r' // force the pending wrap so rows line up
+    if (end.row > cur.row) out += `\x1b[${end.row - cur.row}A`
     out += '\r'
-    if (curCol > 0) out += `\x1b[${curCol}C`
-    this.cursorRow = curRow
+    if (cur.col > 0) out += `\x1b[${cur.col}C`
+    this.cursorRow = cur.row
     this.term.write(out)
   }
+}
+
+/**
+ * Typed or pasted text goes back to the terminal when the line is redrawn, so keep anything that the
+ * terminal would treat as a control sequence out of the buffer. That includes the 8-bit C1 controls
+ * (U+0080 to U+009F, where U+009B is a single-character CSI), which are not caught by a `>= ' '` check.
+ */
+function isPrintable(c: string): boolean {
+  const cp = c.codePointAt(0) ?? 0
+  return cp >= 0x20 && cp !== 0x7f && !(cp >= 0x80 && cp <= 0x9f)
 }
 
 function commonPrefix(xs: string[]): string {

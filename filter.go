@@ -8,11 +8,22 @@ import (
 // Markers are emitted by the wrapped bash (via PS0 and PROMPT_COMMAND) as
 // private OSC sequences. The Filter strips them from the stream and uses them
 // to know when a command starts and ends running.
+//
+// Each session adds a random nonce to the marker names, so a program that merely
+// prints "ESC ] 7777 ; laele-end BEL" cannot fool the filter into injecting slang.
 const (
 	oscPrefix   = "\x1b]7777;"
-	startMarker = oscPrefix + "laele-start\a"
+	startMarker = oscPrefix + "laele-start\a" // marker without a nonce (used by tests)
 	endMarker   = oscPrefix + "laele-end\a"
 )
+
+// markerNames returns the OSC payload names for a nonce ("" gives the plain names).
+func markerNames(nonce string) (start, end string) {
+	if nonce == "" {
+		return "laele-start", "laele-end"
+	}
+	return "laele-start-" + nonce, "laele-end-" + nonce
+}
 
 // Mode decides where the slang line is inserted relative to a command's output.
 type Mode string
@@ -46,10 +57,19 @@ type Filter struct {
 	sawOutput bool
 	lastByte  byte
 	carry     []byte // bytes held back because they may be a split marker
+	tail      []byte // last bytes seen, so an alt-screen switch split across reads is still found
+	startSeq  string
+	endSeq    string
 }
 
 func NewFilter(mode Mode, line func() []byte) *Filter {
-	return &Filter{mode: mode, line: line}
+	return NewFilterWithNonce(mode, line, "")
+}
+
+// NewFilterWithNonce expects markers carrying the given nonce (see markerNames).
+func NewFilterWithNonce(mode Mode, line func() []byte, nonce string) *Filter {
+	s, e := markerNames(nonce)
+	return &Filter{mode: mode, line: line, startSeq: oscPrefix + s + "\a", endSeq: oscPrefix + e + "\a"}
 }
 
 // Write consumes a chunk of terminal output and returns what should be shown.
@@ -83,9 +103,9 @@ func (f *Filter) Write(p []byte) []byte {
 		seq := rest[:j+1]
 		buf = rest[j+1:]
 		switch string(seq) {
-		case startMarker:
+		case f.startSeq:
 			f.start()
-		case endMarker:
+		case f.endSeq:
 			out = append(out, f.end()...)
 		default:
 			out = append(out, f.data(seq)...)
@@ -107,6 +127,7 @@ func (f *Filter) start() {
 	f.skip = false
 	f.sawOutput = false
 	f.lastByte = 0
+	f.tail = nil
 	f.cmdMode = f.mode
 	if f.mode == ModeRandom {
 		f.cmdMode = []Mode{ModeBefore, ModeMiddle, ModeAfter}[rand.Intn(3)]
@@ -136,8 +157,16 @@ func (f *Filter) data(b []byte) []byte {
 	}
 	f.sawOutput = true
 	f.lastByte = b[len(b)-1]
-	if !f.skip && hasAltScreen(b) {
-		f.skip = true
+	if !f.skip {
+		joined := append(append([]byte(nil), f.tail...), b...)
+		if hasAltScreen(joined) {
+			f.skip = true
+		}
+		if n := len(joined); n > 7 {
+			f.tail = joined[n-7:]
+		} else {
+			f.tail = joined
+		}
 	}
 	if f.skip || f.injected {
 		return b

@@ -168,3 +168,60 @@ func TestSlangTermsAreUnique(t *testing.T) {
 		}
 	}
 }
+
+func TestNonceMarkersCannotBeSpoofedByProgramOutput(t *testing.T) {
+	s, e := markerNames("abc123")
+	start := oscPrefix + s + "\a"
+	end := oscPrefix + e + "\a"
+	f := NewFilterWithNonce(ModeBefore, func() []byte { return []byte(slang) }, "abc123")
+
+	// Real markers work.
+	got := run(f, start, "ok\r\n", end, "$ ")
+	if got != slang+"ok\r\n$ " {
+		t.Fatalf("real markers: got %q", got)
+	}
+
+	// A program printing the plain (nonce-less) markers must not trigger anything,
+	// and the bytes must pass through untouched.
+	f = NewFilterWithNonce(ModeBefore, func() []byte { return []byte(slang) }, "abc123")
+	spoof := startMarker + "evil\r\n" + endMarker
+	if got := run(f, spoof); got != spoof {
+		t.Fatalf("spoofed markers were interpreted: got %q", got)
+	}
+}
+
+func TestAltScreenSwitchSplitAcrossReadsIsDetected(t *testing.T) {
+	for _, m := range []Mode{ModeMiddle, ModeAfter} {
+		f := newTestFilter(m)
+		got := run(f, startMarker, "\x1b[?10", "49h", "line1\r\nline2\r\n", endMarker, "$ ")
+		if strings.Contains(got, "<SLANG>") {
+			t.Fatalf("mode %s: slang injected into a full-screen program: %q", m, got)
+		}
+	}
+}
+
+func TestLinerHonoursNoColor(t *testing.T) {
+	entries := []Entry{{Term: "Massa", Meaning: "legal", Phrases: []string{"Que massa, viu!"}}}
+	plain := string(NewLiner(entries, true, false)())
+	if strings.Contains(plain, "\x1b[") {
+		t.Fatalf("colour codes present with colour disabled: %q", plain)
+	}
+	if !strings.Contains(plain, "Que massa, viu!") || !strings.Contains(plain, "Massa: legal") {
+		t.Fatalf("content missing: %q", plain)
+	}
+	if !strings.Contains(string(NewLiner(entries, false, true)()), "\x1b[1;33m") {
+		t.Fatal("expected colour when enabled")
+	}
+}
+
+func TestRcScriptCarriesNonceAndVersionCheck(t *testing.T) {
+	rc := rcScript(false, "n0nce")
+	for _, want := range []string{"laele-start-n0nce", "laele-end-n0nce", "BASH_VERSINFO", ".bashrc"} {
+		if !strings.Contains(rc, want) {
+			t.Fatalf("rc script missing %q:\n%s", want, rc)
+		}
+	}
+	if strings.Contains(rcScript(true, "n0nce"), ".bashrc") {
+		t.Fatal("POSIX rc must not source .bashrc")
+	}
+}

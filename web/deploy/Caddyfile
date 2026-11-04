@@ -2,6 +2,7 @@
 # which port to listen on through $PORT; 8080 is the local default.
 {
 	admin off
+	auto_https off
 }
 
 :{$PORT:8080} {
@@ -12,6 +13,15 @@
 	header {
 		X-Content-Type-Options nosniff
 		Referrer-Policy strict-origin-when-cross-origin
+		X-Frame-Options DENY
+		Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=(), usb=(), interest-cohort=()"
+		Cross-Origin-Opener-Policy same-origin
+		Cross-Origin-Resource-Policy same-origin
+		# Only meaningful over HTTPS (Railway terminates TLS in front of this server).
+		Strict-Transport-Security "max-age=31536000"
+		# Everything is bundled and served from this origin. xterm.js writes <style> elements at runtime,
+		# which is why style-src needs 'unsafe-inline'; scripts get no such allowance.
+		Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'"
 		-Server
 	}
 

@@ -251,6 +251,7 @@ const touch: Command = (ctx) => {
   let err = ''
   for (const p of ctx.args) {
     const abs = resolve(ctx, p)
+    if (ctx.vfs.isDir(abs)) continue // touching a directory is fine and changes nothing here
     const existing = ctx.vfs.readFile(abs)
     const e = ctx.vfs.writeFile(abs, existing.ok ? existing.content : '', false)
     if (e) err += `touch: não foi possível fazer touch em '${p}': ${fsErrorText[e]}\n`
@@ -266,6 +267,10 @@ const rm: Command = (ctx) => {
   const recursive = flags.has('r') || flags.has('R')
   let err = ''
   for (const p of rest) {
+    if (/(^|\/)\.{1,2}\/?$/.test(p)) {
+      err += `rm: não é possível remover '.' ou '..': '${p}'\n`
+      continue
+    }
     const abs = resolve(ctx, p)
     const home = ctx.env.get('HOME') ?? '/'
     if (recursive && (abs === '/' || home === abs || home.startsWith(abs + '/'))) {
@@ -441,10 +446,17 @@ const sort: Command = (ctx) => {
   return { out: lines.map((l) => l + '\n').join(''), err, code: err ? 2 : 0 }
 }
 
-const history: Command = ({ shell }) => ({
-  out: shell.history.map((h, i) => `${String(i + 1).padStart(5)}  ${h}\n`).join(''),
-  noSlang: true,
-})
+const history: Command = ({ args, shell }) => {
+  if (args[0] === '-c') {
+    // also empties what the page saved in the browser (the editor saves after every command)
+    shell.history.length = 0
+    return { noSlang: true }
+  }
+  return {
+    out: shell.history.map((h, i) => `${String(i + 1).padStart(5)}  ${h}\n`).join(''),
+    noSlang: true,
+  }
+}
 
 const date: Command = () => ({
   out:
@@ -607,7 +619,7 @@ const helpText = `Comandos disponíveis:
 
   arquivos   ls  cd  pwd  cat  mkdir  touch  rm  cp  mv
   texto      echo  head  tail  wc  grep  sort
-  sistema    date  whoami  hostname  uname  env  export  unset  history  clear
+  sistema    date  whoami  hostname  uname  env  export  unset  history [-c]  clear
   gíria      giria [termo]   giria -r   laele -h
 
 Dá pra usar pipes (|), && , || , ; , > e >>, aspas, $VARIÁVEIS e * como no bash.

@@ -1,7 +1,7 @@
 import { commands, type Settings, type ShellState, type Result } from './commands'
 import { expandWord, globToRegExp, parse, tokenize, SyntaxError_, type Cmd } from './parser'
 import { entries, inject, makeLine } from './slang'
-import { VFS } from './vfs'
+import { VFS, fsErrorText } from './vfs'
 
 export interface ExecResult {
   /** Text to print, with \n line endings and slang already injected. */
@@ -12,6 +12,14 @@ export interface ExecResult {
 
 const HOME = '/home/visitante'
 const ASSIGN = /^[A-Za-z_][A-Za-z0-9_]*=/
+
+/** One command may print at most this many characters (the rest is cut), to keep the tab responsive. */
+export const MAX_OUTPUT_CHARS = 1_000_000
+
+/** Characters the shell would treat specially in a file name, so Tab completion must escape them. */
+const SPECIAL = /[\s'"\\$`|&;<>()*?#!{}[\]]/g
+const escapeName = (n: string) => n.replace(SPECIAL, '\\$&').replace(/^~/, '\\~')
+const unescapeWord = (w: string) => w.replace(/\\(.)/g, '$1')
 
 const C_GREEN = '\x1b[1;32m'
 const C_BLUE = '\x1b[1;34m'
@@ -159,7 +167,8 @@ export class Shell implements ShellState {
       status = res.code ?? 0
       noSlang ||= !!res.noSlang
       clear ||= !!res.clear
-      const out = res.out ?? ''
+      let out = res.out ?? ''
+      if (out.length > MAX_OUTPUT_CHARS) out = out.slice(0, MAX_OUTPUT_CHARS) + '\n[saída cortada: passou de 1 MB]\n'
 
       if (targets.length) {
         targets.forEach((t, i) => {
@@ -167,7 +176,7 @@ export class Shell implements ShellState {
           const last = i === targets.length - 1
           const e = this.vfs.writeFile(abs, last ? out : '', last && t.op === '>>')
           if (e) {
-            display += `bash: ${t.path}: ${e === 'EISDIR' ? 'É um diretório' : 'Arquivo ou diretório inexistente'}\n`
+            display += `bash: ${t.path}: ${fsErrorText[e]}\n`
             status = 1
           }
         })
@@ -185,7 +194,17 @@ export class Shell implements ShellState {
   /** Tab completion: returns where the word starts and the full replacement candidates. */
   complete(line: string, cursor: number): { start: number; candidates: string[] } {
     let start = cursor
-    while (start > 0 && !/[\s|;&<>]/.test(line[start - 1] as string)) start--
+    while (start > 0) {
+      const ch = line[start - 1] as string
+      if (/[|;&<>]/.test(ch)) break
+      if (/\s/.test(ch)) {
+        // a space preceded by an odd number of backslashes belongs to the word ("meu\\ arquivo")
+        let n = 0
+        for (let k = start - 2; k >= 0 && line[k] === '\\'; k--) n++
+        if (n % 2 === 0) break
+      }
+      start--
+    }
     const prefix = line.slice(start, cursor)
     const before = line.slice(0, start).trimEnd()
     const commandPosition = before === '' || /[|;&]$/.test(before)
@@ -195,17 +214,19 @@ export class Shell implements ShellState {
       return { start, candidates: names }
     }
 
+    // the word is typed with backslash escapes ("meu\\ arq"); match against the real names, then escape the result
     const slash = prefix.lastIndexOf('/')
     const dirPart = prefix.slice(0, slash + 1)
-    const filePart = prefix.slice(slash + 1)
+    const filePart = unescapeWord(prefix.slice(slash + 1))
+    const dirReal = unescapeWord(dirPart)
     const home = this.env.get('HOME') ?? HOME
-    const dirForFs = dirPart === '~/' ? home + '/' : dirPart.startsWith('~/') ? home + dirPart.slice(1) : dirPart
+    const dirForFs = dirReal === '~/' ? home + '/' : dirReal.startsWith('~/') ? home + dirReal.slice(1) : dirReal
     const abs = this.vfs.normalize(dirForFs || '.', this.cwd)
     const names = this.vfs.readdir(abs)
     if (typeof names === 'string') return { start, candidates: [] }
     const candidates = names
       .filter((n) => n.startsWith(filePart) && (filePart.startsWith('.') || !n.startsWith('.')))
-      .map((n) => dirPart + n + (this.vfs.isDir(abs === '/' ? '/' + n : `${abs}/${n}`) ? '/' : ''))
+      .map((n) => dirPart + escapeName(n) + (this.vfs.isDir(abs === '/' ? '/' + n : `${abs}/${n}`) ? '/' : ''))
     return { start, candidates }
   }
 }

@@ -151,6 +151,8 @@ export function parse(tokens: Token[]): Item[] {
 
 // --- expansion ---
 
+const NO_SUBST = 'substituição de comandos ($(...), `...`) não é suportada aqui'
+
 export interface Expanded {
   value: string
   /** `value` with literal glob characters escaped, only meaningful when `glob` is true. */
@@ -218,6 +220,8 @@ export function expandWord(raw: string, env: ExpandEnv): Expanded {
         if (d === '\\' && '$"\\`'.includes(raw[i + 1] ?? '')) {
           lit(raw[i + 1] as string)
           i += 2
+        } else if (d === '`' || (d === '$' && raw[i + 1] === '(')) {
+          throw new SyntaxError_(NO_SUBST)
         } else if (d === '$') {
           const v = readVar()
           if (v === null) {
@@ -230,6 +234,8 @@ export function expandWord(raw: string, env: ExpandEnv): Expanded {
         }
       }
       i++ // closing quote
+    } else if (c === '`' || (c === '$' && raw[i + 1] === '(')) {
+      throw new SyntaxError_(NO_SUBST)
     } else if (c === '$') {
       const v = readVar()
       if (v === null) {
