@@ -3,7 +3,7 @@
 #   docker build -t laele-web . && docker run --rm -e PORT=8080 -p 8080:8080 laele-web
 
 # ---- build ----
-FROM node:22-alpine AS build
+FROM node:26-alpine AS build
 WORKDIR /app
 
 # web/ imports ../slang.json (shared with the Go CLI), so the build context is the repo root
