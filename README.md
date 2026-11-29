@@ -170,6 +170,9 @@ meio da saída. É barril, viu! Use `laele -list` pra ver todas as gírias.
 
 Copyright (c) 2026 Edson Ma, Malek Technologies.
 
+laele is free software, licensed under the **GNU General Public License v3.0 or later**
+(GPL-3.0-or-later). The full text is in [`LICENSE`](LICENSE). It comes with NO WARRANTY.
+
 The Go CLI runs your own installed **GNU Bash** (GPL-3.0-or-later) as a separate process.
 Bash is not bundled here, and the web version contains no Bash code. Details for Bash and for
 the other third-party pieces (xterm.js, the Bagel Fat One and Spline Sans Mono fonts, and
